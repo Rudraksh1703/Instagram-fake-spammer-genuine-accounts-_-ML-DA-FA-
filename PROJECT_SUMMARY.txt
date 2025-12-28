@@ -1,0 +1,405 @@
+PROJECT SUMMARY - INSTAGRAM FAKE ACCOUNT DETECTION
+
+1. PROJECT OVERVIEW
+- Goal: Detect fake (spam) vs genuine Instagram accounts using supervised machine learning.
+- Main components:
+  - Data preprocessing and feature engineering (`src/data_preprocessing.py`).
+  - Model training, evaluation, and model selection (`src/model_training.py`).
+  - End‑to‑end CLI pipeline (`main.py`).
+  - Streamlit web app for interactive predictions (`app.py`).
+  - Saved artifacts: trained model, scaler, and feature names in `saved_model/`.
+
+2. TECHNOLOGY STACK
+- Language: Python.
+- Core ML / data libraries (from `requirements.txt`):
+  - `pandas==2.0.3` for data loading and tabular manipulation.
+  - `numpy==1.24.3` for numerical operations.
+  - `scikit-learn==1.3.0` for preprocessing, model training, and metrics.
+  - `joblib==1.3.1` for saving/loading models and other artifacts.
+- Visualization / app:
+  - `matplotlib==3.7.2`, `seaborn==0.12.2` for plots (confusion matrices, feature importance during training).
+  - `streamlit==1.26.0` for the web UI.
+  - `plotly==5.15.0` for interactive charts in the app (feature importance visualization).
+
+3. DATA AND FEATURES
+3.1 Data location
+- Expected data directory: `data/` (relative to project root of the ML code).
+- Expected files:
+  - `data/train.csv` – labeled training data.
+  - `data/test.csv` – labeled test data.
+
+3.2 Raw columns (important ones used)
+- Example columns used in features (from `DataPreprocessor.select_features`):
+  - `profile pic` (binary: profile picture present or not).
+  - `nums/length username` (ratio of digits to length of username).
+  - `fullname words` (number of words in the full name).
+  - `nums/length fullname` (ratio of digits to length of full name).
+  - `name==username` (binary: full name equals username).
+  - `description length` (bio length).
+  - `external URL` (binary: link in bio present).
+  - `private` (binary: private account or not).
+  - `#posts` (number of posts).
+  - `#followers` (followers count).
+  - `#follows` (following count).
+  - Target column: `fake` (1 = fake/spam, 0 = genuine).
+
+3.3 Feature engineering
+- Implemented in `DataPreprocessor.perform_feature_engineering`:
+  - `follower_following_ratio = #followers / (#follows + 1)`
+    - Captures imbalance between followers and following (unusual ratios can look suspicious).
+  - `posts_per_follower = #posts / (#followers + 1)`
+    - Captures how many posts there are relative to followers.
+- These engineered features are added to both train and test DataFrames.
+
+3.4 Final feature set
+- `DataPreprocessor.feature_columns` (after validation) includes:
+  - `profile pic`
+  - `nums/length username`
+  - `fullname words`
+  - `nums/length fullname`
+  - `name==username`
+  - `description length`
+  - `external URL`
+  - `private`
+  - `#posts`
+  - `#followers`
+  - `#follows`
+  - `follower_following_ratio`
+  - `posts_per_follower`
+
+4. PREPROCESSING PIPELINE (`src/data_preprocessing.py`)
+
+4.1 Class: `DataPreprocessor`
+- Constructor:
+  - Arguments:
+    - `data_path='data/'` – where CSVs are read from.
+    - `output_path='saved_model/'` – where scaler and artifacts are saved.
+  - Initializes:
+    - `self.train_df`, `self.test_df` as `None`.
+    - `self.scaler = StandardScaler()`.
+    - Ensures `output_path` directory exists (creates if not).
+
+4.2 Steps inside `run_preprocessing_pipeline()`
+1) `load_data()`
+   - Reads `train.csv` and `test.csv` with `pandas.read_csv`.
+   - If files are missing, returns `False`, and the pipeline stops, returning all `None`.
+
+2) `handle_missing_values()`
+   - Checks for missing values in training and test sets.
+   - If any are found, fills them via median imputation.
+   - If no missing values, simply logs that none were found.
+
+3) `perform_feature_engineering()`
+   - Adds `follower_following_ratio` and `posts_per_follower` to both train and test DataFrames.
+
+4) `select_features()`
+   - Defines the intended feature list (see section 3.4).
+   - Checks that each feature exists in the DataFrame.
+   - Logs and drops any missing feature columns from the feature list.
+
+5) `split_data(test_size=0.2, random_state=42)`
+   - Uses `train_test_split` with stratification on target `fake`.
+   - Splits into:
+     - `X_train`, `X_val` (features).
+     - `y_train`, `y_val` (labels).
+   - Logs shapes and class distributions in train/validation.
+
+6) `scale_features(X_train, X_val)`
+   - Chooses numerical columns for scaling:
+     - `nums/length username`, `fullname words`, `nums/length fullname`,
+       `description length`, `#posts`, `#followers`, `#follows`,
+       `follower_following_ratio`, `posts_per_follower` (only if present).
+   - Fits `StandardScaler` on training data, transforms both train and validation.
+   - Returns `X_train_scaled`, `X_val_scaled`.
+
+7) `prepare_test_data()`
+   - Extracts `X_test` and `y_test` using `self.feature_columns` and target `fake` from `self.test_df`.
+
+8) `save_preprocessor()`
+   - Saves the fitted `StandardScaler` to `saved_model/scaler.joblib`.
+
+9) Output
+   - Returns: `X_train_scaled`, `X_val_scaled`, `y_train`, `y_val`, `X_test`, `y_test`.
+
+5. MODEL TRAINING & EVALUATION (`src/model_training.py`)
+
+5.1 Class: `ModelTrainer`
+- Constructor:
+  - Argument: `output_path='saved_model/'` (directory for saving models and plots).
+  - Initializes:
+    - `self.models` as an empty dict.
+    - `self.results` as an empty dict.
+  - Ensures `output_path` directory exists.
+
+5.2 Models used (`initialize_models`)
+- The project trains and compares several classic ML models:
+  - `Logistic Regression` (`LogisticRegression`, `max_iter=1000`, `random_state=42`).
+  - `Random Forest` (`RandomForestClassifier`):
+    - `n_estimators=100`, `max_depth=10`, `random_state=42`, `n_jobs=-1`.
+  - `Gradient Boosting` (`GradientBoostingClassifier`):
+    - `n_estimators=100`, `max_depth=5`, `random_state=42`.
+  - `SVM` (`SVC`):
+    - `kernel='rbf'`, `C=1.0`, `probability=True`, `random_state=42`.
+
+5.3 Training (`train_models`)
+- Iterates over each model in `self.models`.
+- Calls `fit(X_train, y_train)` inside a try/except to handle failures.
+- Logs success or error per model.
+
+5.4 Evaluation (`evaluate_models`)
+- For each trained model:
+  - Predicts on validation set:
+    - `y_pred = model.predict(X_val)`.
+    - `y_pred_proba = model.predict_proba(X_val)[:, 1]` if available.
+  - Computes metrics:
+    - Accuracy, precision, recall, F1-score.
+    - AUC-ROC if probability scores are available.
+  - Stores in `self.results[name]`:
+    - `accuracy`, `precision`, `recall`, `f1_score`, `auc`, `predictions`, `probabilities`.
+  - Logs all metrics.
+
+5.5 Visual analysis
+- `plot_confusion_matrices(y_val)`
+  - For up to 4 models, computes confusion matrices with `confusion_matrix`.
+  - Plots them using `seaborn.heatmap` in a 2x2 grid.
+  - Saves to `saved_model/confusion_matrices.png`.
+
+- `plot_feature_importance(X_train)`
+  - Uses tree-based models (Random Forest and Gradient Boosting).
+  - Extracts `feature_importances_` and plots bar charts for each.
+  - Saves plot to `saved_model/feature_importance.png`.
+
+5.6 Model comparison and selection
+- `print_model_comparison()`
+  - Prints a table of all models and their metrics.
+  - Identifies the best model based on highest F1-score.
+
+- `save_best_model(X_train, y_train)`
+  - Selects best model via `max(self.results.items(), key=lambda x: x[1]['f1_score'])`.
+  - Retrains the best model on the full training features (`X_train`, `y_train`).
+  - Saves the model to `saved_model/best_fake_account_detector.joblib`.
+  - Saves the feature names list to `saved_model/feature_names.joblib`.
+  - Returns `(best_model_name, model_filename)`.
+
+5.7 End‑to‑end training pipeline (`run_training_pipeline`)
+- Steps:
+  1) `initialize_models()`.
+  2) `train_models(X_train, y_train)`.
+  3) `evaluate_models(X_val, y_val)`.
+  4) `print_model_comparison()`.
+  5) `plot_confusion_matrices(y_val)`.
+  6) `save_best_model(X_train, y_train)`.
+- Returns: `best_model_name`, `model_path`.
+
+6. MAIN PIPELINE SCRIPT (`main.py`)
+
+6.1 Purpose
+- Orchestrates the full ML workflow from preprocessing to training to final test evaluation.
+- Provides a text‑menu interface to run:
+  - Complete pipeline.
+  - EDA only.
+  - Preprocessing only.
+
+6.2 Main options and functions
+- `run_complete_pipeline()`
+  1) Creates `DataPreprocessor` and runs `run_preprocessing_pipeline()`.
+     - Outputs: `X_train`, `X_val`, `y_train`, `y_val`, `X_test`, `y_test`.
+  2) Creates `ModelTrainer` and runs `run_training_pipeline(X_train, X_val, y_train, y_val)`.
+     - Returns `best_model_name`, `model_path` for the best model.
+  3) Loads the best model from `model_path` via `joblib.load`.
+  4) Evaluates on the held‑out test set (`X_test`, `y_test`):
+     - `accuracy_score`, `precision_score`, `recall_score`, `f1_score`, `roc_auc_score`.
+  5) Prints final test metrics and sample predictions (with random subset of indices and probabilities).
+
+- `run_eda_only()`
+  - Attempts to import `InstagramEDA` from `eda.py` (EDA module not detailed here).
+  - Runs `run_complete_eda()` to perform exploratory analysis.
+
+- `run_preprocessing_only()`
+  - Runs only the preprocessing pipeline and prints shapes of resulting splits.
+
+- `main()`
+  - Displays a menu with four options (complete pipeline, EDA only, preprocessing only, exit).
+  - Reads user choice from input and runs the corresponding function.
+  - Handles errors and KeyboardInterrupt gracefully.
+
+6.3 How to run the full ML pipeline
+- From the `instagram_influencer_project` folder (or wherever `main.py` resides):
+  - Ensure `data/train.csv` and `data/test.csv` are present.
+  - Install dependencies: `pip install -r requirements.txt`.
+  - Run: `python main.py`.
+  - Choose option `1` to run the complete pipeline.
+
+7. STREAMLIT APP (`app.py`)
+
+7.1 Purpose
+- Provides an interactive web interface to:
+  - Enter Instagram account features.
+  - Call the trained model to predict whether the account is fake or genuine.
+  - Visualize confidence scores and (if available) feature importance.
+
+7.2 Class: `InstagramDetectorApp`
+- Key attributes:
+  - `model` – loaded from `saved_model/best_fake_account_detector.joblib`.
+  - `scaler` – loaded from `saved_model/scaler.joblib`.
+  - `feature_names` – loaded from `saved_model/feature_names.joblib` (if present).
+  - Paths are relative to where the app is run.
+
+7.3 Model loading (`load_model`)
+- Checks whether model, scaler, and feature name files exist.
+- If model is missing:
+  - Shows a Streamlit error and suggests running the training pipeline (`main.py`).
+- If scaler or feature names are missing:
+  - Shows warnings, but the app attempts to continue.
+
+7.4 Input form (`create_input_form`)
+- Uses Streamlit widgets (`selectbox`, `slider`) to collect user inputs for all features:
+  - `profile pic`, `nums/length username`, `fullname words`, `nums/length fullname`,
+    `name==username`, `description length`, `external URL`, `private`,
+    `#posts`, `#followers`, `#follows`.
+- Derived features:
+  - `follower_following_ratio` computed from `#followers` and `#follows`.
+  - `posts_per_follower` computed from `#posts` and `#followers`.
+- Returns a Python dict keyed by the exact feature names used in training.
+
+7.5 Prediction (`make_prediction`)
+- Converts user input dict into a single‑row `pandas.DataFrame`.
+- If a scaler is loaded:
+  - Applies `scaler.transform` to the same numerical columns used in training.
+- Calls `self.model.predict(input_df)[0]` for class label.
+- Calls `self.model.predict_proba(input_df)[0]` for probability of each class.
+- Returns `(prediction, probability)`.
+
+7.6 Output display (`display_results`, `display_feature_importance`, `display_recommendations`)
+- Shows main result:
+  - If prediction = 1: marks as FAKE account (with warning message).
+  - If prediction = 0: marks as GENUINE account (with success message).
+- Displays confidence metrics using `st.metric` for fake and genuine probabilities.
+- If model has `feature_importances_` (tree models):
+  - Uses Plotly bar chart to show importance per feature.
+- Provides textual recommendations:
+  - For high‑risk (fake) predictions, highlights suspicious indicators.
+  - For genuine predictions, highlights positive characteristics.
+
+7.7 Running the app (`run_app` and `main`)
+- Configures Streamlit page and sidebar explaining how to use the app.
+- Steps when user clicks "Analyze Account":
+  1) `load_model()` (if fails, app stops).
+  2) `create_input_form()` collects input.
+  3) On button press, calls `make_prediction` and `display_results`.
+- How to run:
+  - From `instagram_influencer_project` directory:
+    - `streamlit run app.py`
+  - Ensure the `saved_model/` directory contains:
+    - `best_fake_account_detector.joblib`
+    - `scaler.joblib`
+    - `feature_names.joblib`
+  - These files are created by running the training pipeline in `main.py`.
+
+8. HOW THE MODEL IS TUNED / CONFIGURED
+
+8.1 Hyperparameters
+- Hyperparameters for each model are fixed in code (not tuned via grid search / CV):
+  - Random Forest: `n_estimators=100`, `max_depth=10`, `random_state=42`, `n_jobs=-1`.
+  - Gradient Boosting: `n_estimators=100`, `max_depth=5`, `random_state=42`.
+  - SVM: `kernel='rbf'`, `C=1.0`, `probability=True`, `random_state=42`.
+  - Logistic Regression: `max_iter=1000`, `random_state=42`.
+- Model comparison is based on validation F1‑score only (no cross‑validation).
+
+8.2 Model selection strategy
+- Train all defined models on the same preprocessed training data.
+- Evaluate each on validation set with multiple metrics.
+- Choose the model with highest F1‑score as the "best" model.
+- Retrain the best model on the full training set before saving.
+
+8.3 Possible extension points (if you want to tune further)
+- Replace fixed hyperparameters with:
+  - `GridSearchCV` or `RandomizedSearchCV` for each model.
+  - Cross‑validation to get more robust performance estimates.
+- Add more models (e.g., XGBoost, LightGBM) if allowed.
+- Add more engineered features based on domain knowledge.
+
+9. ARTIFACTS AND HOW THEY ARE USED
+
+9.1 Saved during preprocessing (`DataPreprocessor`)
+- `saved_model/scaler.joblib`
+  - Contains the `StandardScaler` fitted on training numerical features.
+  - Used by the Streamlit app to scale incoming user input consistently with training.
+
+9.2 Saved during model training (`ModelTrainer`)
+- `saved_model/best_fake_account_detector.joblib`
+  - The final chosen model (e.g., RandomForest, GradientBoosting, etc.).
+- `saved_model/feature_names.joblib`
+  - List of feature names in the order expected by the model.
+- `saved_model/confusion_matrices.png`
+  - Visualization of confusion matrices for up to 4 models.
+- `saved_model/feature_importance.png`
+  - Visualization of feature importances for tree models.
+
+9.3 Consistency between training and inference
+- The app replicates feature engineering logic:
+  - Same base features as the training pipeline.
+  - Same engineered features (`follower_following_ratio`, `posts_per_follower`).
+- The same scaling strategy is used through the saved scaler.
+- The same feature ordering is preserved through `feature_names` (although in current code, feature ordering is aligned mainly via consistent naming and DataFrame columns).
+
+10. HOW TO RE‑TRAIN OR UPDATE THE MODEL
+
+10.1 Steps to re‑train with new data
+1) Place updated CSVs in `data/`:
+   - `train.csv` and `test.csv` with the same schema (columns) as the original data.
+2) (Optional) Modify any preprocessing, feature engineering, or model code in:
+   - `src/data_preprocessing.py` and/or `src/model_training.py`.
+3) Run the complete pipeline:
+   - `python main.py`
+   - Choose option `1` to run the complete pipeline.
+4) After training completes:
+   - New artifacts in `saved_model/` will overwrite the old ones.
+   - The Streamlit app will automatically use the updated model and scaler.
+
+10.2 Tuning hyperparameters
+- To tune, change the model definitions in `ModelTrainer.initialize_models`:
+  - Adjust `n_estimators`, `max_depth`, etc. for tree models.
+  - Adjust `C`, `kernel`, etc. for SVM.
+- You can add loops or use scikit‑learn's search utilities for more systematic tuning.
+
+11. PROJECT FOLDER STRUCTURE (HIGH‑LEVEL)
+
+- `instagram_influencer_project/`
+  - `main.py` – CLI pipeline entry point.
+  - `app.py` – Streamlit web app.
+  - `src/`
+    - `data_preprocessing.py` – preprocessing & feature engineering.
+    - `model_training.py` – training, evaluation, and saving models.
+    - (optionally) `eda.py` – EDA utilities (referenced in `main.py`, if present).
+  - `data/`
+    - `train.csv` – training dataset.
+    - `test.csv` – test dataset.
+  - `saved_model/`
+    - `best_fake_account_detector.joblib` – trained model.
+    - `scaler.joblib` – fitted StandardScaler.
+    - `feature_names.joblib` – feature names list.
+    - `confusion_matrices.png`, `feature_importance.png` – diagnostic plots.
+  - `requirements.txt` – Python dependencies.
+
+12. HOW TO RUN EVERYTHING END‑TO‑END
+
+12.1 Environment setup
+- Install Python (version compatible with `requirements.txt`).
+- From inside `instagram_influencer_project` directory, run:
+  - `pip install -r requirements.txt`
+
+12.2 Run training pipeline
+- Command:
+  - `python main.py`
+- Then:
+  - Choose option `1` to run full pipeline (preprocessing + training + evaluation).
+  - Make sure `data/train.csv` and `data/test.csv` exist.
+
+12.3 Run Streamlit app
+- After a successful training run (so artifacts exist):
+  - `streamlit run app.py`
+- A browser window/tab will open with the UI.
+- Enter account details and click "Analyze Account" to see predictions.
+
+This text file summarizes what is used, how it is used, and how the model is trained, evaluated, saved, and consumed by the web app, so you (or others) can quickly understand and reproduce the full project workflow.
